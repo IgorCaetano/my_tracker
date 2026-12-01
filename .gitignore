@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+legacy_python/
+venv/
+*.db
+*.db.tmp
+.env
+.env.*
+ai_summaries/
+

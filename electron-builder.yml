@@ -1,0 +1,24 @@
+appId: com.mytracker.gestaohomeoffice
+productName: Gestao Home Office
+directories:
+  buildResources: build
+  output: release
+files:
+  - dist/**/*
+  - package.json
+  - "!legacy_python/**/*"
+  - "!venv/**/*"
+  - "!tests/**/*"
+  - "!src/**/*"
+win:
+  icon: build/icon.ico
+  target:
+    - nsis
+    - portable
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Gestao Home Office
+
