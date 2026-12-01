@@ -84,4 +84,3 @@ npm run build:win
 - `src/renderer/`: interface React + TypeScript + Tailwind CSS v4.
 - `src/shared/`: tipos, helpers de data local e catálogo/prompt de IA compartilhados.
 - `tests/`: testes automatizados com Vitest.
-- `legacy_python/`: backup preservado da versão Python/NiceGUI anterior.
