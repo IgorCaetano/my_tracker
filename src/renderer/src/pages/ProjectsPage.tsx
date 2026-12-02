@@ -648,6 +648,7 @@ export const ProjectsPage: React.FC = () => {
               projectId: payload.projectId,
               startedAt: payload.startedAt,
               endedAt: payload.endedAt,
+              durationMin: payload.durationMin,
               summary: payload.summary,
               tasks: payload.tasks,
             });

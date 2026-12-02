@@ -14,9 +14,10 @@ import {
 } from 'recharts';
 import { Activity, Calendar, Clock, Layers } from 'lucide-react';
 import type { AnalyticsSummary, HistoryFilter } from '../../../shared/types';
-import { formatDurationCompact } from '../../../shared/datetime';
+import { DEFAULT_PALETTE, formatDurationCompact } from '../../../shared/datetime';
 import { useAppStore } from '../stores/AppStoreContext';
 import { createDefaultFilter, describeFilter, FilterBar } from '../components/common/FilterBar';
+import { PieChartTooltip } from '../components/common/PieChartTooltip';
 
 const ACTIVITY_COLORS: Record<string, string> = {
   Trabalho: '#8A05BE',
@@ -24,6 +25,11 @@ const ACTIVITY_COLORS: Record<string, string> = {
   Alongamento: '#f59e0b',
   Pausa: '#64748b',
 };
+
+function getActivityColor(activityType: string, fallbackIndex = 0): string {
+  if (ACTIVITY_COLORS[activityType]) return ACTIVITY_COLORS[activityType];
+  return DEFAULT_PALETTE[(fallbackIndex + 1) % DEFAULT_PALETTE.length];
+}
 
 export const DashboardPage: React.FC = () => {
   const { projects, labels, dataVersion, pushToast } = useAppStore();
@@ -77,6 +83,14 @@ export const DashboardPage: React.FC = () => {
     return { chartData: rows, activityKeys: ordered };
   }, [analytics, isMinutesMode]);
 
+  const activityPieData = useMemo(() => {
+    if (!analytics) return [];
+    return analytics.byActivity.map((item, idx) => ({
+      ...item,
+      color: getActivityColor(item.activityType, idx),
+    }));
+  }, [analytics]);
+
   const handleExportXlsx = async () => {
     const desc = describeFilter(filter, projects, labels);
     const res = await window.api.reports.exportXlsx(filter, desc);
@@ -99,7 +113,7 @@ export const DashboardPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Dashboard Geral</h1>
           <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            Visão consolidada de horas trabalhadas, pausas e distribuição por projeto.
+            Visão consolidada de horas trabalhadas, pausas e distribuição por tipo de atividade.
           </p>
         </div>
       </div>
@@ -198,18 +212,19 @@ export const DashboardPage: React.FC = () => {
                       color: '#f4f4f5',
                       fontSize: '12px',
                     }}
+                    labelStyle={{ color: '#f4f4f5', fontWeight: 600 }}
                     formatter={(val: number, name: string) => [
                       isMinutesMode ? `${val} min` : `${val} h`,
                       name,
                     ]}
                   />
                   <Legend />
-                  {activityKeys.map((act) => (
+                  {activityKeys.map((act, idx) => (
                     <Bar
                       key={act}
                       dataKey={act}
                       stackId="a"
-                      fill={ACTIVITY_COLORS[act] ?? '#6366f1'}
+                      fill={getActivityColor(act, idx)}
                       radius={[3, 3, 0, 0]}
                     />
                   ))}
@@ -219,10 +234,10 @@ export const DashboardPage: React.FC = () => {
           )}
         </div>
 
-        {/* Project Breakdown */}
+        {/* Activity Type Breakdown */}
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-sm flex flex-col">
-          <h2 className="text-base font-bold mb-4">Por Projeto / Atividade</h2>
-          {!analytics || analytics.byProject.length === 0 ? (
+          <h2 className="text-base font-bold mb-4">Por Tipo de Atividade</h2>
+          {!analytics || activityPieData.length === 0 ? (
             <div className="flex-1 flex items-center justify-center text-sm text-zinc-400 italic">
               Sem registros no período.
             </div>
@@ -232,36 +247,27 @@ export const DashboardPage: React.FC = () => {
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
-                      data={analytics.byProject}
+                      data={activityPieData}
                       dataKey="minutes"
-                      nameKey="projectName"
+                      nameKey="activityType"
                       innerRadius={45}
                       outerRadius={75}
                       paddingAngle={2}
                     >
-                      {analytics.byProject.map((entry, idx) => (
-                        <Cell key={`${entry.projectName}-${idx}`} fill={entry.color} />
+                      {activityPieData.map((entry, idx) => (
+                        <Cell key={`${entry.activityType}-${idx}`} fill={entry.color} />
                       ))}
                     </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#18181b',
-                        borderColor: '#3f3f46',
-                        borderRadius: '12px',
-                        color: '#f4f4f5',
-                        fontSize: '12px',
-                      }}
-                      formatter={(val: number) => [formatDurationCompact(val), 'Tempo']}
-                    />
+                    <Tooltip content={<PieChartTooltip totalMinutes={analytics.totalMinutes} />} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
               <div className="space-y-2 mt-2 max-h-40 overflow-y-auto pr-1">
-                {analytics.byProject.map((item) => (
-                  <div key={item.projectName} className="flex items-center justify-between text-xs gap-2">
+                {activityPieData.map((item) => (
+                  <div key={item.activityType} className="flex items-center justify-between text-xs gap-2">
                     <span className="flex items-center gap-2 min-w-0">
                       <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
-                      <span className="truncate">{item.projectName}</span>
+                      <span className="truncate">{item.activityType}</span>
                     </span>
                     <span className="font-mono font-semibold shrink-0">
                       {formatDurationCompact(item.minutes)}

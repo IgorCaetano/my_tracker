@@ -1,7 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckSquare, Plus, Square, Trash2, X, ClipboardList, Save } from 'lucide-react';
 import type { Project, SessionTask, WorkSession } from '../../../../shared/types';
-import { toLocalDateTimeInputValue, toLocalIsoString } from '../../../../shared/datetime';
+import {
+  formatDurationCompact,
+  parseLocalIsoString,
+  toLocalDateTimeInputValue,
+  toLocalIsoString,
+} from '../../../../shared/datetime';
 
 interface SessionEditorModalProps {
   isOpen: boolean;
@@ -10,6 +15,7 @@ interface SessionEditorModalProps {
   initialProjectId: number | null;
   initialStartedAt: string;
   initialEndedAt: string;
+  initialDurationMin: number;
   initialSummary: string;
   initialTasks: SessionTask[];
   initialActivityType?: string;
@@ -18,6 +24,7 @@ interface SessionEditorModalProps {
     projectId: number | null;
     startedAt: string;
     endedAt: string;
+    durationMin: number;
     summary: string;
     tasks: SessionTask[];
     activityType?: string;
@@ -31,6 +38,7 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
   initialProjectId,
   initialStartedAt,
   initialEndedAt,
+  initialDurationMin,
   initialSummary,
   initialTasks,
   initialActivityType = 'Trabalho',
@@ -40,6 +48,9 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
   const [projectId, setProjectId] = useState<number | null>(initialProjectId);
   const [startedInput, setStartedInput] = useState('');
   const [endedInput, setEndedInput] = useState('');
+  const [durationHours, setDurationHours] = useState('0');
+  const [durationMinutes, setDurationMinutes] = useState('0');
+  const [durationTouched, setDurationTouched] = useState(false);
   const [summary, setSummary] = useState('');
   const [tasks, setTasks] = useState<SessionTask[]>([]);
   const [newTaskText, setNewTaskText] = useState('');
@@ -52,17 +63,55 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
     if (isOpen && !wasOpenRef.current) {
       const startVal = toLocalDateTimeInputValue(initialStartedAt);
       const endVal = toLocalDateTimeInputValue(initialEndedAt);
+      const roundedMin = Math.max(0, Math.round(initialDurationMin));
       initialStartedInputRef.current = startVal;
       initialEndedInputRef.current = endVal;
       setProjectId(initialProjectId);
       setStartedInput(startVal);
       setEndedInput(endVal);
+      setDurationHours(String(Math.floor(roundedMin / 60)));
+      setDurationMinutes(String(roundedMin % 60));
+      setDurationTouched(false);
       setSummary(initialSummary);
       setTasks(initialTasks.map((t) => ({ ...t })));
       setNewTaskText('');
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, initialProjectId, initialStartedAt, initialEndedAt, initialSummary, initialTasks]);
+  }, [
+    isOpen,
+    initialProjectId,
+    initialStartedAt,
+    initialEndedAt,
+    initialDurationMin,
+    initialSummary,
+    initialTasks,
+  ]);
+
+  const parsedDurationMin = useMemo(() => {
+    if (!durationTouched) {
+      return Math.max(0, initialDurationMin);
+    }
+    const h = Math.max(0, Number.parseInt(durationHours, 10) || 0);
+    const m = Math.max(0, Number.parseInt(durationMinutes, 10) || 0);
+    return h * 60 + m;
+  }, [durationTouched, initialDurationMin, durationHours, durationMinutes]);
+
+  const wallSpanMin = useMemo(() => {
+    const startIso =
+      startedInput && startedInput !== initialStartedInputRef.current
+        ? `${startedInput}:00.000`
+        : initialStartedAt;
+    const endIso =
+      endedInput && endedInput !== initialEndedInputRef.current
+        ? `${endedInput}:00.000`
+        : initialEndedAt;
+    const s = parseLocalIsoString(startIso).getTime();
+    const e = parseLocalIsoString(endIso).getTime();
+    if (Number.isNaN(s) || Number.isNaN(e) || e <= s) return 0;
+    return (e - s) / 60000;
+  }, [startedInput, endedInput, initialStartedAt, initialEndedAt]);
+
+  const pausedMin = Math.max(0, wallSpanMin - parsedDurationMin);
 
   if (!isOpen) return null;
 
@@ -103,6 +152,7 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
         projectId,
         startedAt: startIso,
         endedAt: endIso,
+        durationMin: parsedDurationMin,
         summary,
         tasks,
         activityType: initialActivityType,
@@ -135,8 +185,8 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-4 overflow-y-auto flex-1">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="md:col-span-1">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
               <label className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-1">Projeto</label>
               <select
                 value={projectId ?? ''}
@@ -150,6 +200,43 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-1">
+                Duração Ativa (sem pausas)
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 flex items-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 focus-within:ring-2 focus-within:ring-purple-500">
+                  <input
+                    type="number"
+                    min={0}
+                    value={durationHours}
+                    onChange={(e) => {
+                      setDurationHours(e.target.value);
+                      setDurationTouched(true);
+                    }}
+                    aria-label="Horas ativas"
+                    className="w-full bg-transparent text-sm font-mono focus:outline-none"
+                  />
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400 font-semibold">h</span>
+                </div>
+                <div className="flex-1 flex items-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 focus-within:ring-2 focus-within:ring-purple-500">
+                  <input
+                    type="number"
+                    min={0}
+                    max={59}
+                    value={durationMinutes}
+                    onChange={(e) => {
+                      setDurationMinutes(e.target.value);
+                      setDurationTouched(true);
+                    }}
+                    aria-label="Minutos ativos"
+                    className="w-full bg-transparent text-sm font-mono focus:outline-none"
+                  />
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400 font-semibold">min</span>
+                </div>
+              </div>
             </div>
 
             <div>
@@ -171,6 +258,36 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
                 className="w-full rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
               />
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 px-3.5 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-zinc-600 dark:text-zinc-300">
+              <span>
+                Tempo ativo contabilizado:{' '}
+                <strong className="font-mono text-purple-600 dark:text-purple-400">
+                  {formatDurationCompact(parsedDurationMin)}
+                </strong>
+              </span>
+              {pausedMin >= 1 && (
+                <span className="text-zinc-500 dark:text-zinc-400">
+                  • Pausado (descontado): <strong className="font-mono">{formatDurationCompact(pausedMin)}</strong>
+                </span>
+              )}
+            </div>
+            {wallSpanMin > 0 && Math.abs(wallSpanMin - parsedDurationMin) >= 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const total = Math.max(0, Math.round(wallSpanMin));
+                  setDurationHours(String(Math.floor(total / 60)));
+                  setDurationMinutes(String(total % 60));
+                  setDurationTouched(true);
+                }}
+                className="text-purple-600 dark:text-purple-400 hover:underline font-medium cursor-pointer"
+              >
+                Usar intervalo Início→Fim ({formatDurationCompact(wallSpanMin)})
+              </button>
+            )}
           </div>
 
           {/* Checklist de Tarefas */}
@@ -295,6 +412,7 @@ export function sessionToEditorProps(session: WorkSession) {
     initialProjectId: session.projectId,
     initialStartedAt: session.startedAt,
     initialEndedAt: session.endedAt,
+    initialDurationMin: session.durationMin,
     initialSummary: session.summary,
     initialTasks: session.tasks ?? [],
     initialActivityType: session.activityType,

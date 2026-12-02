@@ -749,10 +749,19 @@ export class TrackerDatabase {
     const tasks = input.tasks !== undefined ? input.tasks : existing.tasks;
 
     let durationMin = input.durationMin;
-    if (durationMin === undefined) {
-      const s = parseLocalIsoString(startedAt).getTime();
-      const e = parseLocalIsoString(endedAt).getTime();
-      durationMin = !Number.isNaN(s) && !Number.isNaN(e) && e >= s ? (e - s) / 60000 : existing.durationMin;
+    if (durationMin !== undefined) {
+      durationMin = Math.max(0, durationMin);
+    } else {
+      const timestampsChanged =
+        (input.startedAt !== undefined && input.startedAt !== existing.startedAt) ||
+        (input.endedAt !== undefined && input.endedAt !== existing.endedAt);
+      if (timestampsChanged) {
+        const s = parseLocalIsoString(startedAt).getTime();
+        const e = parseLocalIsoString(endedAt).getTime();
+        durationMin = !Number.isNaN(s) && !Number.isNaN(e) && e >= s ? (e - s) / 60000 : existing.durationMin;
+      } else {
+        durationMin = existing.durationMin;
+      }
     }
 
     let snapshotName = existing.projectName;
@@ -890,12 +899,15 @@ export class TrackerDatabase {
 
       // Distribute across hour buckets in day mode, or assign to start bucket in other modes
       if (filter.viewMode === 'day' && !Number.isNaN(startDt.getTime()) && !Number.isNaN(endDt.getTime()) && endDt > startDt) {
+        const wallSpanMin = (endDt.getTime() - startDt.getTime()) / 60000;
+        const scale = wallSpanMin > 0 ? s.durationMin / wallSpanMin : 1;
         let cursor = new Date(startDt.getTime());
         const targetDateStr = `${year}-${pad2(month)}-${pad2(filter.day ?? startDt.getDate())}`;
         while (cursor < endDt) {
           const nextHour = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate(), cursor.getHours() + 1, 0, 0, 0);
           const sliceEnd = endDt < nextHour ? endDt : nextHour;
-          const sliceMin = (sliceEnd.getTime() - cursor.getTime()) / 60000;
+          const rawSliceMin = (sliceEnd.getTime() - cursor.getTime()) / 60000;
+          const sliceMin = rawSliceMin * scale;
           const cursorDateStr = `${cursor.getFullYear()}-${pad2(cursor.getMonth() + 1)}-${pad2(cursor.getDate())}`;
           if (sliceMin > 0 && cursorDateStr === targetDateStr) {
             const hk = pad2(cursor.getHours());
@@ -909,7 +921,10 @@ export class TrackerDatabase {
       } else if (!Number.isNaN(startDt.getTime())) {
         let bKey: string;
         let bLabel: string;
-        if (filter.viewMode === 'month') {
+        if (filter.viewMode === 'day') {
+          bKey = pad2(startDt.getHours());
+          bLabel = `${bKey}h`;
+        } else if (filter.viewMode === 'month') {
           bKey = pad2(startDt.getDate());
           bLabel = String(startDt.getDate());
         } else if (filter.viewMode === 'year') {

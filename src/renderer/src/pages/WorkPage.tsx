@@ -3,7 +3,10 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   Legend,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -29,6 +32,7 @@ import {
 } from '../../../shared/datetime';
 import { useAppStore } from '../stores/AppStoreContext';
 import { createDefaultFilter, describeFilter, FilterBar } from '../components/common/FilterBar';
+import { PieChartTooltip } from '../components/common/PieChartTooltip';
 import { SessionEditorModal, sessionToEditorProps } from '../components/modals/SessionEditorModal';
 
 export const WorkPage: React.FC = () => {
@@ -64,14 +68,22 @@ export const WorkPage: React.FC = () => {
   const [editingTaskValue, setEditingTaskValue] = useState('');
 
   const [finishModalOpen, setFinishModalOpen] = useState(false);
-  const [finishSnapshot, setFinishSnapshot] = useState<{ startedAt: string; endedAt: string } | null>(null);
+  const [finishSnapshot, setFinishSnapshot] = useState<{
+    startedAt: string;
+    endedAt: string;
+    durationMin: number;
+  } | null>(null);
   const [editingSession, setEditingSession] = useState<WorkSession | null>(null);
 
   const openFinishModal = useCallback(() => {
-    if (work.status === 'running') pauseWork();
+    const exactMs = work.status === 'running' ? pauseWork() : workElapsedMs;
     const nowIso = toLocalIsoString();
-    const startIso = work.startedAt ?? toLocalIsoString(new Date(Date.now() - workElapsedMs));
-    setFinishSnapshot({ startedAt: startIso, endedAt: nowIso });
+    const startIso = work.startedAt ?? toLocalIsoString(new Date(Date.now() - exactMs));
+    setFinishSnapshot({
+      startedAt: startIso,
+      endedAt: nowIso,
+      durationMin: Math.max(0, exactMs / 60000),
+    });
     setFinishModalOpen(true);
   }, [work.status, work.startedAt, workElapsedMs, pauseWork]);
 
@@ -464,50 +476,99 @@ export const WorkPage: React.FC = () => {
         onExportTxt={(inc) => void handleExportTxt(inc)}
       />
 
-      <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-sm">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-base font-bold">
-            Horas por Projeto ({isMinutesMode ? 'Minutos' : 'Horas'})
-          </h2>
-          {analytics && (
-            <span className="text-xs font-semibold text-purple-600 dark:text-purple-400">
-              Total no filtro: {formatDurationCompact(analytics.totalMinutes)} ({analytics.sessionCount} sessões)
-            </span>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Stacked Project Bar Chart */}
+        <div className="lg:col-span-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-sm">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-base font-bold">
+              Horas por Projeto ({isMinutesMode ? 'Minutos' : 'Horas'})
+            </h2>
+            {analytics && (
+              <span className="text-xs font-semibold text-purple-600 dark:text-purple-400">
+                Total no filtro: {formatDurationCompact(analytics.totalMinutes)} ({analytics.sessionCount} sessões)
+              </span>
+            )}
+          </div>
+
+          {!analytics || analytics.sessionCount === 0 ? (
+            <div className="h-72 flex items-center justify-center text-sm text-zinc-400 italic">
+              Nenhuma sessão de trabalho encontrada para este filtro.
+            </div>
+          ) : (
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
+                  <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} unit={isMinutesMode ? 'm' : 'h'} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#18181b',
+                      borderColor: '#3f3f46',
+                      borderRadius: '12px',
+                      color: '#f4f4f5',
+                      fontSize: '12px',
+                    }}
+                    labelStyle={{ color: '#f4f4f5', fontWeight: 600 }}
+                    formatter={(val: number, name: string) => [
+                      isMinutesMode ? `${val} min` : `${val} h`,
+                      name,
+                    ]}
+                  />
+                  <Legend />
+                  {projectSeries.map((s) => (
+                    <Bar key={s.name} dataKey={s.name} stackId="p" fill={s.color} radius={[3, 3, 0, 0]} />
+                  ))}
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           )}
         </div>
 
-        {!analytics || analytics.sessionCount === 0 ? (
-          <div className="h-72 flex items-center justify-center text-sm text-zinc-400 italic">
-            Nenhuma sessão de trabalho encontrada para este filtro.
-          </div>
-        ) : (
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 5 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} unit={isMinutesMode ? 'm' : 'h'} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#18181b',
-                    borderColor: '#3f3f46',
-                    borderRadius: '12px',
-                    color: '#f4f4f5',
-                    fontSize: '12px',
-                  }}
-                  formatter={(val: number, name: string) => [
-                    isMinutesMode ? `${val} min` : `${val} h`,
-                    name,
-                  ]}
-                />
-                <Legend />
-                {projectSeries.map((s) => (
-                  <Bar key={s.name} dataKey={s.name} stackId="p" fill={s.color} radius={[3, 3, 0, 0]} />
+        {/* Project Breakdown Pie Chart */}
+        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-sm flex flex-col">
+          <h2 className="text-base font-bold mb-4">Por Projeto</h2>
+          {!analytics || analytics.byProject.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center text-sm text-zinc-400 italic">
+              Sem registros no período.
+            </div>
+          ) : (
+            <>
+              <div className="h-52 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={analytics.byProject}
+                      dataKey="minutes"
+                      nameKey="projectName"
+                      innerRadius={45}
+                      outerRadius={75}
+                      paddingAngle={2}
+                    >
+                      {analytics.byProject.map((entry, idx) => (
+                        <Cell key={`${entry.projectName}-${idx}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip content={<PieChartTooltip totalMinutes={analytics.totalMinutes} />} />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="space-y-2 mt-2 max-h-40 overflow-y-auto pr-1">
+                {analytics.byProject.map((item) => (
+                  <div key={item.projectName} className="flex items-center justify-between text-xs gap-2">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
+                      <span className="truncate">{item.projectName}</span>
+                    </span>
+                    <span className="font-mono font-semibold shrink-0">
+                      {formatDurationCompact(item.minutes)}
+                    </span>
+                  </div>
                 ))}
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Recent Filtered Work Sessions (Editable) */}
@@ -590,6 +651,7 @@ export const WorkPage: React.FC = () => {
           initialProjectId={work.projectId}
           initialStartedAt={finishSnapshot.startedAt}
           initialEndedAt={finishSnapshot.endedAt}
+          initialDurationMin={finishSnapshot.durationMin}
           initialSummary={work.summaryDraft}
           initialTasks={work.tasks}
           onClose={() => setFinishModalOpen(false)}
@@ -598,6 +660,7 @@ export const WorkPage: React.FC = () => {
               projectId: payload.projectId,
               startedAt: payload.startedAt,
               endedAt: payload.endedAt,
+              durationMin: payload.durationMin,
               summary: payload.summary,
               tasks: payload.tasks,
             });
@@ -619,6 +682,7 @@ export const WorkPage: React.FC = () => {
               projectId: payload.projectId,
               startedAt: payload.startedAt,
               endedAt: payload.endedAt,
+              durationMin: payload.durationMin,
               summary: payload.summary,
               tasks: payload.tasks,
             });

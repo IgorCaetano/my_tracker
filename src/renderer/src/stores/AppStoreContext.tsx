@@ -94,7 +94,7 @@ interface AppStoreContextValue {
   isWorkBlockedByTimer: string | null;
   selectWorkProject: (projectId: number | null) => void;
   startWork: (projectId?: number | null) => void;
-  pauseWork: () => void;
+  pauseWork: () => number;
   resumeWork: () => void;
   addWorkTask: (text: string) => void;
   toggleWorkTask: (taskId: string) => void;
@@ -106,6 +106,7 @@ interface AppStoreContextValue {
     tasks: SessionTask[];
     startedAt?: string;
     endedAt?: string;
+    durationMin?: number;
     projectId?: number | null;
     recoveredFromCrash?: boolean;
   }) => Promise<WorkSession | null>;
@@ -390,9 +391,11 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [isWorkBlockedByTimer, projects, pushToast, persistHeartbeatNow]
   );
 
-  const pauseWork = useCallback(() => {
+  const pauseWork = useCallback((): number => {
     const w = workRef.current;
-    if (w.status !== 'running' || w.segmentStartEpochMs === null) return;
+    if (w.status !== 'running' || w.segmentStartEpochMs === null) {
+      return w.accumulatedMs;
+    }
     const now = Date.now();
     const accumulatedMs = w.accumulatedMs + Math.max(0, now - w.segmentStartEpochMs);
     const next: WorkEngineState = {
@@ -401,8 +404,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       segmentStartEpochMs: null,
       accumulatedMs,
     };
+    workRef.current = next;
     setWork(next);
     void persistHeartbeatNow(next, now);
+    return accumulatedMs;
   }, [persistHeartbeatNow]);
 
   const resumeWork = useCallback(() => {
@@ -467,6 +472,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       tasks: SessionTask[];
       startedAt?: string;
       endedAt?: string;
+      durationMin?: number;
       projectId?: number | null;
       recoveredFromCrash?: boolean;
     }): Promise<WorkSession | null> => {
@@ -475,6 +481,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const totalMs = computeWorkElapsedMs(w, now);
       const startedAt = opts.startedAt ?? w.startedAt ?? toLocalIsoString(new Date(now - totalMs));
       const endedAt = opts.endedAt ?? toLocalIsoString(new Date(now));
+      const durationMin =
+        opts.durationMin !== undefined
+          ? Math.max(0, opts.durationMin)
+          : Math.max(0, totalMs / 60000);
       const projectId = opts.projectId !== undefined ? opts.projectId : w.projectId;
       const proj = projects.find((p) => p.id === projectId);
 
@@ -484,7 +494,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         projectNameSnapshot: proj?.name ?? (w.projectName || 'Sem Projeto'),
         startedAt,
         endedAt,
-        durationMin: opts.startedAt && opts.endedAt ? undefined : totalMs / 60000,
+        durationMin,
         summary: opts.summary,
         tasks: opts.tasks,
         recoveredFromCrash: opts.recoveredFromCrash ?? false,
@@ -555,7 +565,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const offlineMs = !hb.isPaused && addOfflineTime && !Number.isNaN(lastHbEpoch) ? Math.max(0, now - lastHbEpoch) : 0;
       const totalElapsed = hb.elapsedMs + offlineMs;
 
-      setWork({
+      const next: WorkEngineState = {
         status: 'paused',
         projectId: hb.projectId,
         projectName: hb.projectName,
@@ -565,7 +575,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         tasks: hb.tasks ?? [],
         summaryDraft: hb.summaryDraft ?? '',
         lastHeartbeatAt: hb.lastHeartbeatAt,
-      });
+      };
+      workRef.current = next;
+      setWork(next);
       setPendingRecovery(null);
       setActivePage('work');
       setOpenFinishModalSignal((s) => s + 1);

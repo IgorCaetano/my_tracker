@@ -96,5 +96,58 @@ describe('TrackerDatabase', () => {
     expect(reopened.listTimerPresets().length).toBeGreaterThanOrEqual(3);
     reopened.close();
   });
+
+  it('preserves active duration on paused sessions, edits, and day analytics buckets', async () => {
+    const dbPath = makeTempDbPath();
+    const db = await TrackerDatabase.open(dbPath);
+
+    const proj = db.createProject({
+      name: 'Projeto Pausado',
+      description: 'Teste de pausa',
+      color: '#8A05BE',
+    });
+
+    // Session spanning 6h wall clock (14:00 -> 20:00) with only 72m active time
+    const created = db.createSession({
+      activityType: 'Trabalho',
+      projectId: proj.id,
+      startedAt: '2026-12-02T14:00:00.000',
+      endedAt: '2026-12-02T20:00:00.000',
+      durationMin: 72,
+      summary: 'Sessão com pausas longas',
+      tasks: [],
+    });
+    expect(created).not.toBeNull();
+    expect(created!.durationMin).toBeCloseTo(72, 4);
+
+    // Updating only summary & tasks without passing durationMin must preserve 72m
+    const editedNotesOnly = db.updateSession({
+      id: created!.id,
+      summary: 'Sessão com pausas longas - revisada',
+      tasks: [{ id: 't1', text: 'Ajuste', done: true, createdAt: '2026-12-02T14:10:00.000' }],
+    });
+    expect(editedNotesOnly.durationMin).toBeCloseTo(72, 4);
+
+    // Explicitly updating durationMin without changing timestamps persists new active duration
+    const editedDuration = db.updateSession({
+      id: created!.id,
+      durationMin: 80,
+    });
+    expect(editedDuration.durationMin).toBeCloseTo(80, 4);
+
+    // Day analytics must scale hourly buckets to active durationMin (80m), not 360m wall span
+    const dayAnalytics = db.getAnalytics({
+      viewMode: 'day',
+      year: 2026,
+      month: 12,
+      day: 2,
+    });
+    expect(dayAnalytics.workMinutes).toBeCloseTo(80, 4);
+    expect(dayAnalytics.byActivity.find((a) => a.activityType === 'Trabalho')?.minutes).toBeCloseTo(80, 4);
+    const bucketSum = dayAnalytics.buckets.reduce((acc, b) => acc + b.totalMinutes, 0);
+    expect(bucketSum).toBeCloseTo(80, 4);
+
+    db.close();
+  });
 });
 
