@@ -1,4 +1,4 @@
-# Gestão Home Office — App Desktop Windows (v2.0)
+# Gestão Home Office — App Desktop Windows (v2.5)
 
 Aplicativo desktop nativo para **Windows 10/11** construído com **Electron + React + TypeScript + Tailwind CSS + SQLite (`sql.js`)**, projetado para controle preciso de carga de trabalho, múltiplos cronômetros simultâneos, análise visual de produtividade, exportação de relatórios e geração de resumos executivos com IA (Google Gemini).
 
@@ -8,8 +8,8 @@ Aplicativo desktop nativo para **Windows 10/11** construído com **Electron + Re
 
 Você pode baixar o instalador ou a versão portátil diretamente pela aba **[Releases](../../releases)** do repositório no GitHub:
 
-- **`Gestao Home Office Setup 2.0.0.exe`**: instalador padrão para Windows (cria atalhos no Menu Iniciar e Área de Trabalho).
-- **`Gestao Home Office 2.0.0.exe`**: versão portátil (basta baixar e executar, sem instalação).
+- **`Gestao Home Office Setup 2.5.0.exe`**: instalador padrão para Windows (cria atalhos no Menu Iniciar e Área de Trabalho).
+- **`Gestao Home Office 2.5.0.exe`**: versão portátil (basta baixar e executar, sem instalação).
 
 ---
 

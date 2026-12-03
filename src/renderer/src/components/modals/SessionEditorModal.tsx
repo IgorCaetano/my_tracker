@@ -1,12 +1,71 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckSquare, Plus, Square, Trash2, X, ClipboardList, Save } from 'lucide-react';
-import type { Project, SessionTask, WorkSession } from '../../../../shared/types';
+import {
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Plus,
+  Square,
+  Trash2,
+  X,
+  ClipboardList,
+  Save,
+} from 'lucide-react';
+import type { Project, SessionSegment, SessionTask, WorkSession } from '../../../../shared/types';
 import {
   formatDurationCompact,
   parseLocalIsoString,
   toLocalDateTimeInputValue,
   toLocalIsoString,
 } from '../../../../shared/datetime';
+
+interface EditableSegment {
+  id: string;
+  startInput: string;
+  endInput: string;
+  initialStartInput: string;
+  initialEndInput: string;
+  initialStartIso: string;
+  initialEndIso: string;
+}
+
+function toEditableSegment(seg: SessionSegment, idx: number): EditableSegment {
+  const startInput = toLocalDateTimeInputValue(seg.startedAt);
+  const endInput = toLocalDateTimeInputValue(seg.endedAt);
+  return {
+    id: `seg-${idx}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    startInput,
+    endInput,
+    initialStartInput: startInput,
+    initialEndInput: endInput,
+    initialStartIso: seg.startedAt,
+    initialEndIso: seg.endedAt,
+  };
+}
+
+function resolveSegmentIso(seg: EditableSegment): SessionSegment {
+  const startedAt =
+    seg.startInput && seg.startInput !== seg.initialStartInput
+      ? `${seg.startInput}:00.000`
+      : seg.initialStartIso;
+  const endedAt =
+    seg.endInput && seg.endInput !== seg.initialEndInput
+      ? `${seg.endInput}:00.000`
+      : seg.initialEndIso;
+  return { startedAt, endedAt };
+}
+
+function computeResolvedSegmentsMin(segs: SessionSegment[]): number {
+  let totalMs = 0;
+  for (const s of segs) {
+    const start = parseLocalIsoString(s.startedAt).getTime();
+    const end = parseLocalIsoString(s.endedAt).getTime();
+    if (!Number.isNaN(start) && !Number.isNaN(end) && end > start) {
+      totalMs += end - start;
+    }
+  }
+  return totalMs / 60000;
+}
 
 interface SessionEditorModalProps {
   isOpen: boolean;
@@ -16,6 +75,7 @@ interface SessionEditorModalProps {
   initialStartedAt: string;
   initialEndedAt: string;
   initialDurationMin: number;
+  initialActiveSegments?: SessionSegment[];
   initialSummary: string;
   initialTasks: SessionTask[];
   initialActivityType?: string;
@@ -25,6 +85,7 @@ interface SessionEditorModalProps {
     startedAt: string;
     endedAt: string;
     durationMin: number;
+    activeSegments: SessionSegment[];
     summary: string;
     tasks: SessionTask[];
     activityType?: string;
@@ -39,6 +100,7 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
   initialStartedAt,
   initialEndedAt,
   initialDurationMin,
+  initialActiveSegments = [],
   initialSummary,
   initialTasks,
   initialActivityType = 'Trabalho',
@@ -50,7 +112,9 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
   const [endedInput, setEndedInput] = useState('');
   const [durationHours, setDurationHours] = useState('0');
   const [durationMinutes, setDurationMinutes] = useState('0');
-  const [durationTouched, setDurationTouched] = useState(false);
+  const [durationSource, setDurationSource] = useState<'initial' | 'segments' | 'manual' | 'wall'>('initial');
+  const [segments, setSegments] = useState<EditableSegment[]>([]);
+  const [segmentsExpanded, setSegmentsExpanded] = useState(false);
   const [summary, setSummary] = useState('');
   const [tasks, setTasks] = useState<SessionTask[]>([]);
   const [newTaskText, setNewTaskText] = useState('');
@@ -71,7 +135,9 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
       setEndedInput(endVal);
       setDurationHours(String(Math.floor(roundedMin / 60)));
       setDurationMinutes(String(roundedMin % 60));
-      setDurationTouched(false);
+      setDurationSource('initial');
+      setSegments((initialActiveSegments ?? []).map((s, idx) => toEditableSegment(s, idx)));
+      setSegmentsExpanded(false);
       setSummary(initialSummary);
       setTasks(initialTasks.map((t) => ({ ...t })));
       setNewTaskText('');
@@ -83,18 +149,12 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
     initialStartedAt,
     initialEndedAt,
     initialDurationMin,
+    initialActiveSegments,
     initialSummary,
     initialTasks,
   ]);
 
-  const parsedDurationMin = useMemo(() => {
-    if (!durationTouched) {
-      return Math.max(0, initialDurationMin);
-    }
-    const h = Math.max(0, Number.parseInt(durationHours, 10) || 0);
-    const m = Math.max(0, Number.parseInt(durationMinutes, 10) || 0);
-    return h * 60 + m;
-  }, [durationTouched, initialDurationMin, durationHours, durationMinutes]);
+  const resolvedSegments = useMemo(() => segments.map(resolveSegmentIso), [segments]);
 
   const wallSpanMin = useMemo(() => {
     const startIso =
@@ -111,9 +171,62 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
     return (e - s) / 60000;
   }, [startedInput, endedInput, initialStartedAt, initialEndedAt]);
 
+  const parsedDurationMin = useMemo(() => {
+    if (durationSource === 'initial') {
+      return Math.max(0, initialDurationMin);
+    }
+    if (durationSource === 'segments') {
+      return Math.max(0, computeResolvedSegmentsMin(resolvedSegments));
+    }
+    if (durationSource === 'wall') {
+      return Math.max(0, wallSpanMin);
+    }
+    const h = Math.max(0, Number.parseInt(durationHours, 10) || 0);
+    const m = Math.max(0, Number.parseInt(durationMinutes, 10) || 0);
+    return h * 60 + m;
+  }, [durationSource, initialDurationMin, resolvedSegments, wallSpanMin, durationHours, durationMinutes]);
+
   const pausedMin = Math.max(0, wallSpanMin - parsedDurationMin);
 
   if (!isOpen) return null;
+
+  const applySegmentsUpdate = (nextSegs: EditableSegment[]) => {
+    setSegments(nextSegs);
+    if (nextSegs.length > 0) {
+      const resolved = nextSegs.map(resolveSegmentIso);
+      const totalMin = Math.max(0, computeResolvedSegmentsMin(resolved));
+      const rounded = Math.round(totalMin);
+      setDurationHours(String(Math.floor(rounded / 60)));
+      setDurationMinutes(String(rounded % 60));
+      setDurationSource('segments');
+
+      const validStarts = nextSegs.map((s) => s.startInput).filter(Boolean).sort();
+      const validEnds = nextSegs.map((s) => s.endInput).filter(Boolean).sort();
+      if (validStarts.length > 0) setStartedInput(validStarts[0]);
+      if (validEnds.length > 0) setEndedInput(validEnds[validEnds.length - 1]);
+    } else {
+      setDurationSource('manual');
+    }
+  };
+
+  const handleAddSegment = () => {
+    const defaultStart =
+      segments.length > 0
+        ? segments[segments.length - 1].endInput || startedInput
+        : startedInput;
+    const defaultEnd = endedInput || defaultStart;
+    const newSeg: EditableSegment = {
+      id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      startInput: defaultStart,
+      endInput: defaultEnd,
+      initialStartInput: '',
+      initialEndInput: '',
+      initialStartIso: defaultStart ? `${defaultStart}:00.000` : initialStartedAt,
+      initialEndIso: defaultEnd ? `${defaultEnd}:00.000` : initialEndedAt,
+    };
+    applySegmentsUpdate([...segments, newSeg]);
+    setSegmentsExpanded(true);
+  };
 
   const handleAddTask = () => {
     const clean = newTaskText.trim();
@@ -140,19 +253,31 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
     e.preventDefault();
     setSaving(true);
     try {
-      const startIso =
+      const validActiveSegments = resolvedSegments.filter((seg) => {
+        const s = parseLocalIsoString(seg.startedAt).getTime();
+        const e = parseLocalIsoString(seg.endedAt).getTime();
+        return !Number.isNaN(s) && !Number.isNaN(e) && e > s;
+      });
+      let startIso =
         startedInput && startedInput !== initialStartedInputRef.current
           ? `${startedInput}:00.000`
           : initialStartedAt;
-      const endIso =
+      let endIso =
         endedInput && endedInput !== initialEndedInputRef.current
           ? `${endedInput}:00.000`
           : initialEndedAt;
+      if (durationSource === 'segments' && validActiveSegments.length > 0) {
+        const sortedStarts = [...validActiveSegments].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+        const sortedEnds = [...validActiveSegments].sort((a, b) => b.endedAt.localeCompare(a.endedAt));
+        startIso = sortedStarts[0].startedAt;
+        endIso = sortedEnds[0].endedAt;
+      }
       await onSave({
         projectId,
         startedAt: startIso,
         endedAt: endIso,
         durationMin: parsedDurationMin,
+        activeSegments: validActiveSegments,
         summary,
         tasks,
         activityType: initialActivityType,
@@ -214,7 +339,7 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
                     value={durationHours}
                     onChange={(e) => {
                       setDurationHours(e.target.value);
-                      setDurationTouched(true);
+                      setDurationSource('manual');
                     }}
                     aria-label="Horas ativas"
                     className="w-full bg-transparent text-sm font-mono focus:outline-none"
@@ -229,7 +354,7 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
                     value={durationMinutes}
                     onChange={(e) => {
                       setDurationMinutes(e.target.value);
-                      setDurationTouched(true);
+                      setDurationSource('manual');
                     }}
                     aria-label="Minutos ativos"
                     className="w-full bg-transparent text-sm font-mono focus:outline-none"
@@ -244,7 +369,13 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
               <input
                 type="datetime-local"
                 value={startedInput}
-                onChange={(e) => setStartedInput(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setStartedInput(val);
+                  if (segments.length === 1 && segments[0].startInput === startedInput) {
+                    setSegments([{ ...segments[0], startInput: val }]);
+                  }
+                }}
                 className="w-full rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
               />
             </div>
@@ -254,7 +385,13 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
               <input
                 type="datetime-local"
                 value={endedInput}
-                onChange={(e) => setEndedInput(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setEndedInput(val);
+                  if (segments.length === 1 && segments[0].endInput === endedInput) {
+                    setSegments([{ ...segments[0], endInput: val }]);
+                  }
+                }}
                 className="w-full rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500"
               />
             </div>
@@ -281,12 +418,116 @@ export const SessionEditorModal: React.FC<SessionEditorModalProps> = ({
                   const total = Math.max(0, Math.round(wallSpanMin));
                   setDurationHours(String(Math.floor(total / 60)));
                   setDurationMinutes(String(total % 60));
-                  setDurationTouched(true);
+                  setDurationSource('wall');
+                  const startIso =
+                    startedInput && startedInput !== initialStartedInputRef.current
+                      ? `${startedInput}:00.000`
+                      : initialStartedAt;
+                  const endIso =
+                    endedInput && endedInput !== initialEndedInputRef.current
+                      ? `${endedInput}:00.000`
+                      : initialEndedAt;
+                  setSegments([
+                    {
+                      id: `seg-wall-${Date.now()}`,
+                      startInput: startedInput,
+                      endInput: endedInput,
+                      initialStartInput: startedInput,
+                      initialEndInput: endedInput,
+                      initialStartIso: startIso,
+                      initialEndIso: endIso,
+                    },
+                  ]);
                 }}
                 className="text-purple-600 dark:text-purple-400 hover:underline font-medium cursor-pointer"
               >
                 Usar intervalo Início→Fim ({formatDurationCompact(wallSpanMin)})
               </button>
+            )}
+          </div>
+
+          {/* Períodos Ativos por Horário (para precisão do gráfico por hora/Dia) */}
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setSegmentsExpanded((v) => !v)}
+              className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-900/60 transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-2 font-semibold text-zinc-700 dark:text-zinc-300">
+                {segmentsExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                <Clock className="w-3.5 h-3.5 text-purple-500" />
+                {segments.length > 0
+                  ? `Blocos ativos por horário (${segments.length} ${segments.length === 1 ? 'período' : 'períodos'})`
+                  : 'Detalhar períodos ativos por horário (opcional)'}
+              </span>
+              <span className="text-purple-600 dark:text-purple-400 font-medium">
+                {segmentsExpanded ? 'Ocultar' : 'Editar horários'}
+              </span>
+            </button>
+
+            {segmentsExpanded && (
+              <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-zinc-200 dark:border-zinc-800">
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Define os horários exatos em que o cronômetro esteve ativo (intervalos pausados ficam zerados no gráfico por hora).
+                </p>
+
+                {segments.length > 0 && (
+                  <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                    {segments.map((seg, idx) => {
+                      const resolved = resolveSegmentIso(seg);
+                      const segMin = computeResolvedSegmentsMin([resolved]);
+                      return (
+                        <div key={seg.id} className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-mono text-zinc-400 w-5">#{idx + 1}</span>
+                          <input
+                            type="datetime-local"
+                            value={seg.startInput}
+                            onChange={(e) => {
+                              const next = segments.map((s) =>
+                                s.id === seg.id ? { ...s, startInput: e.target.value } : s
+                              );
+                              applySegmentsUpdate(next);
+                            }}
+                            className="flex-1 min-w-[165px] rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs"
+                          />
+                          <span className="text-xs text-zinc-400">→</span>
+                          <input
+                            type="datetime-local"
+                            value={seg.endInput}
+                            onChange={(e) => {
+                              const next = segments.map((s) =>
+                                s.id === seg.id ? { ...s, endInput: e.target.value } : s
+                              );
+                              applySegmentsUpdate(next);
+                            }}
+                            className="flex-1 min-w-[165px] rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs"
+                          />
+                          <span className="text-xs font-mono font-semibold text-purple-600 dark:text-purple-400 min-w-[52px] text-right">
+                            {formatDurationCompact(segMin)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => applySegmentsUpdate(segments.filter((s) => s.id !== seg.id))}
+                            className="p-1 text-zinc-400 hover:text-red-500 cursor-pointer"
+                            title="Remover bloco"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleAddSegment}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-purple-600 dark:text-purple-400 hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Adicionar bloco ativo
+                </button>
+              </div>
             )}
           </div>
 
@@ -413,6 +654,7 @@ export function sessionToEditorProps(session: WorkSession) {
     initialStartedAt: session.startedAt,
     initialEndedAt: session.endedAt,
     initialDurationMin: session.durationMin,
+    initialActiveSegments: session.activeSegments ?? [],
     initialSummary: session.summary,
     initialTasks: session.tasks ?? [],
     initialActivityType: session.activityType,

@@ -94,6 +94,9 @@ describe('TrackerDatabase', () => {
     const reopened = await TrackerDatabase.open(dbPath);
     expect(reopened.listProjects(true)).toHaveLength(1);
     expect(reopened.listTimerPresets().length).toBeGreaterThanOrEqual(3);
+    expect(reopened.getSettings().soundDurationSec).toBe(30);
+    reopened.updateSettings({ soundDurationSec: 600 });
+    expect(reopened.getSettings().soundDurationSec).toBe(600);
     reopened.close();
   });
 
@@ -146,6 +149,87 @@ describe('TrackerDatabase', () => {
     expect(dayAnalytics.byActivity.find((a) => a.activityType === 'Trabalho')?.minutes).toBeCloseTo(80, 4);
     const bucketSum = dayAnalytics.buckets.reduce((acc, b) => acc + b.totalMinutes, 0);
     expect(bucketSum).toBeCloseTo(80, 4);
+
+    db.close();
+  });
+
+  it('distributes day analytics accurately across hours using activeSegments and zeroing pauses', async () => {
+    const dbPath = makeTempDbPath();
+    const db = await TrackerDatabase.open(dbPath);
+
+    const proj = db.createProject({
+      name: 'Projeto Segmentado',
+      description: 'Teste por hora exata',
+      color: '#3b82f6',
+    });
+
+    // Worked 17:00->17:15 (15m), paused 17:15->19:00 (1h45m), worked 19:00->19:15 (15m)
+    const created = db.createSession({
+      activityType: 'Trabalho',
+      projectId: proj.id,
+      startedAt: '2026-12-02T17:00:00.000',
+      endedAt: '2026-12-02T19:15:00.000',
+      activeSegments: [
+        { startedAt: '2026-12-02T17:00:00.000', endedAt: '2026-12-02T17:15:00.000' },
+        { startedAt: '2026-12-02T19:00:00.000', endedAt: '2026-12-02T19:15:00.000' },
+      ],
+      summary: 'Com pausa longa no meio',
+      tasks: [],
+    });
+
+    expect(created).not.toBeNull();
+    expect(created!.durationMin).toBeCloseTo(30, 4);
+    expect(created!.activeSegments).toHaveLength(2);
+
+    const dayAnalytics = db.getAnalytics({
+      viewMode: 'day',
+      year: 2026,
+      month: 12,
+      day: 2,
+    });
+
+    expect(dayAnalytics.buckets.find((b) => b.key === '17')?.totalMinutes).toBeCloseTo(15, 4);
+    expect(dayAnalytics.buckets.find((b) => b.key === '18')?.totalMinutes).toBeCloseTo(0, 4);
+    expect(dayAnalytics.buckets.find((b) => b.key === '19')?.totalMinutes).toBeCloseTo(15, 4);
+
+    // Updating segments via updateSession recomputes duration and hourly buckets
+    const updated = db.updateSession({
+      id: created!.id,
+      startedAt: '2026-12-02T17:00:00.000',
+      endedAt: '2026-12-02T19:15:00.000',
+      activeSegments: [
+        { startedAt: '2026-12-02T17:00:00.000', endedAt: '2026-12-02T17:15:00.000' },
+        { startedAt: '2026-12-02T18:45:00.000', endedAt: '2026-12-02T19:15:00.000' },
+      ],
+    });
+    expect(updated.durationMin).toBeCloseTo(45, 4);
+
+    const updatedDay = db.getAnalytics({
+      viewMode: 'day',
+      year: 2026,
+      month: 12,
+      day: 2,
+    });
+    expect(updatedDay.buckets.find((b) => b.key === '17')?.totalMinutes).toBeCloseTo(15, 4);
+    expect(updatedDay.buckets.find((b) => b.key === '18')?.totalMinutes).toBeCloseTo(15, 4);
+    expect(updatedDay.buckets.find((b) => b.key === '19')?.totalMinutes).toBeCloseTo(15, 4);
+
+    // Heartbeat preserves activeSegments
+    db.saveHeartbeat({
+      projectId: proj.id,
+      projectName: proj.name,
+      startedAt: '2026-12-02T20:00:00.000',
+      lastHeartbeatAt: '2026-12-02T20:20:00.000',
+      elapsedMs: 10 * 60 * 1000,
+      isPaused: true,
+      pausedAt: '2026-12-02T20:20:00.000',
+      activeSegments: [{ startedAt: '2026-12-02T20:00:00.000', endedAt: '2026-12-02T20:10:00.000' }],
+      summaryDraft: '',
+      tasks: [],
+    });
+    const hb = db.getHeartbeat();
+    expect(hb?.activeSegments).toHaveLength(1);
+    expect(hb?.activeSegments?.[0].endedAt).toBe('2026-12-02T20:10:00.000');
 
     db.close();
   });

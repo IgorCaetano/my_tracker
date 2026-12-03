@@ -11,6 +11,7 @@ import type {
   HistoryFilter,
   Label,
   Project,
+  SessionSegment,
   SessionTask,
   TimerPreset,
   UpdateProjectInput,
@@ -49,6 +50,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultSnoozeMin: 5,
   soundEnabled: true,
   soundVolume: 0.8,
+  soundDurationSec: 30,
   legacyMigrated: false,
   aiModel: 'gemini-4-hydrogen',
   aiThinkingLevel: 'low',
@@ -177,6 +179,7 @@ export class TrackerDatabase {
         started_at TEXT NOT NULL,
         ended_at TEXT NOT NULL,
         duration_min REAL NOT NULL,
+        active_segments_json TEXT NOT NULL DEFAULT '[]',
         summary TEXT NOT NULL DEFAULT '',
         tasks_json TEXT NOT NULL DEFAULT '[]',
         recovered_from_crash INTEGER NOT NULL DEFAULT 0,
@@ -194,6 +197,7 @@ export class TrackerDatabase {
         elapsed_ms INTEGER NOT NULL,
         is_paused INTEGER NOT NULL DEFAULT 0,
         paused_at TEXT,
+        active_segments_json TEXT NOT NULL DEFAULT '[]',
         summary_draft TEXT NOT NULL DEFAULT '',
         tasks_json TEXT NOT NULL DEFAULT '[]'
       );
@@ -224,6 +228,53 @@ export class TrackerDatabase {
       CREATE INDEX IF NOT EXISTS idx_sessions_activity_type ON sessions(activity_type);
       CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id);
     `);
+
+    this.ensureColumn('sessions', 'active_segments_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('active_heartbeat', 'active_segments_json', "TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.queryAll<{ name: string }>(`PRAGMA table_info(${table})`);
+    if (!cols.some((c) => c.name === column)) {
+      this.db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      this.dirty = true;
+    }
+  }
+
+  private parseSegmentsJson(raw: string | null | undefined): SessionSegment[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (seg): seg is SessionSegment =>
+          Boolean(seg) && typeof seg.startedAt === 'string' && typeof seg.endedAt === 'string'
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  private sanitizeSegments(segments?: SessionSegment[]): SessionSegment[] {
+    if (!segments || segments.length === 0) return [];
+    return segments.filter((seg) => {
+      if (!seg?.startedAt || !seg?.endedAt) return false;
+      const s = parseLocalIsoString(seg.startedAt).getTime();
+      const e = parseLocalIsoString(seg.endedAt).getTime();
+      return !Number.isNaN(s) && !Number.isNaN(e) && e > s;
+    });
+  }
+
+  private computeSegmentsDurationMin(segments: SessionSegment[]): number {
+    let totalMs = 0;
+    for (const seg of segments) {
+      const s = parseLocalIsoString(seg.startedAt).getTime();
+      const e = parseLocalIsoString(seg.endedAt).getTime();
+      if (!Number.isNaN(s) && !Number.isNaN(e) && e > s) {
+        totalMs += e - s;
+      }
+    }
+    return totalMs / 60000;
   }
 
   private seedDefaults(): void {
@@ -621,6 +672,7 @@ export class TrackerDatabase {
       started_at: string;
       ended_at: string;
       duration_min: number;
+      active_segments_json: string;
       summary: string;
       tasks_json: string;
       recovered_from_crash: number;
@@ -632,6 +684,7 @@ export class TrackerDatabase {
              p.name AS project_name, p.color AS project_color,
              s.project_name_snapshot,
              s.started_at, s.ended_at, s.duration_min,
+             s.active_segments_json,
              s.summary, s.tasks_json, s.recovered_from_crash,
              s.created_at, s.updated_at
       FROM sessions s
@@ -674,6 +727,7 @@ export class TrackerDatabase {
         startedAt: r.started_at,
         endedAt: r.ended_at,
         durationMin: Number(r.duration_min),
+        activeSegments: this.parseSegmentsJson(r.active_segments_json),
         summary: r.summary ?? '',
         tasks,
         recoveredFromCrash: Boolean(r.recovered_from_crash),
@@ -696,11 +750,14 @@ export class TrackerDatabase {
       }
     }
 
+    const activeSegments = this.sanitizeSegments(input.activeSegments);
     const startDt = parseLocalIsoString(input.startedAt);
     const endDt = parseLocalIsoString(input.endedAt);
     const computedDuration =
       input.durationMin !== undefined
-        ? input.durationMin
+        ? Math.max(0, input.durationMin)
+        : activeSegments.length > 0
+        ? this.computeSegmentsDurationMin(activeSegments)
         : Math.max(0, (endDt.getTime() - startDt.getTime()) / 60000);
 
     let snapshotName = input.projectNameSnapshot ?? null;
@@ -713,10 +770,10 @@ export class TrackerDatabase {
     this.run(
       `INSERT INTO sessions (
         activity_type, project_id, project_name_snapshot,
-        started_at, ended_at, duration_min,
+        started_at, ended_at, duration_min, active_segments_json,
         summary, tasks_json, recovered_from_crash, legacy_hash,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.activityType,
         input.projectId,
@@ -724,6 +781,7 @@ export class TrackerDatabase {
         input.startedAt,
         input.endedAt,
         computedDuration,
+        JSON.stringify(activeSegments),
         input.summary ?? '',
         JSON.stringify(input.tasks ?? []),
         input.recoveredFromCrash ? 1 : 0,
@@ -747,10 +805,16 @@ export class TrackerDatabase {
     const endedAt = input.endedAt ?? existing.endedAt;
     const summary = input.summary !== undefined ? input.summary : existing.summary;
     const tasks = input.tasks !== undefined ? input.tasks : existing.tasks;
+    const activeSegments =
+      input.activeSegments !== undefined
+        ? this.sanitizeSegments(input.activeSegments)
+        : existing.activeSegments ?? [];
 
     let durationMin = input.durationMin;
     if (durationMin !== undefined) {
       durationMin = Math.max(0, durationMin);
+    } else if (input.activeSegments !== undefined && activeSegments.length > 0) {
+      durationMin = this.computeSegmentsDurationMin(activeSegments);
     } else {
       const timestampsChanged =
         (input.startedAt !== undefined && input.startedAt !== existing.startedAt) ||
@@ -776,7 +840,7 @@ export class TrackerDatabase {
     this.run(
       `UPDATE sessions SET
         activity_type = ?, project_id = ?, project_name_snapshot = ?,
-        started_at = ?, ended_at = ?, duration_min = ?,
+        started_at = ?, ended_at = ?, duration_min = ?, active_segments_json = ?,
         summary = ?, tasks_json = ?, updated_at = ?
       WHERE id = ?`,
       [
@@ -786,6 +850,7 @@ export class TrackerDatabase {
         startedAt,
         endedAt,
         durationMin,
+        JSON.stringify(activeSegments),
         summary,
         JSON.stringify(tasks),
         now,
@@ -898,7 +963,39 @@ export class TrackerDatabase {
       activityAgg.set(s.activityType, aEntry);
 
       // Distribute across hour buckets in day mode, or assign to start bucket in other modes
-      if (filter.viewMode === 'day' && !Number.isNaN(startDt.getTime()) && !Number.isNaN(endDt.getTime()) && endDt > startDt) {
+      const validSegs = (s.activeSegments ?? [])
+        .map((seg) => ({
+          start: parseLocalIsoString(seg.startedAt),
+          end: parseLocalIsoString(seg.endedAt),
+        }))
+        .filter((seg) => !Number.isNaN(seg.start.getTime()) && !Number.isNaN(seg.end.getTime()) && seg.end > seg.start);
+
+      if (filter.viewMode === 'day' && validSegs.length > 0) {
+        const totalSegMin = validSegs.reduce(
+          (acc, seg) => acc + (seg.end.getTime() - seg.start.getTime()) / 60000,
+          0
+        );
+        const scale = totalSegMin > 0 ? s.durationMin / totalSegMin : 1;
+        const targetDateStr = `${year}-${pad2(month)}-${pad2(filter.day ?? startDt.getDate())}`;
+
+        for (const seg of validSegs) {
+          let cursor = new Date(seg.start.getTime());
+          while (cursor < seg.end) {
+            const nextHour = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate(), cursor.getHours() + 1, 0, 0, 0);
+            const sliceEnd = seg.end < nextHour ? seg.end : nextHour;
+            const sliceMin = ((sliceEnd.getTime() - cursor.getTime()) / 60000) * scale;
+            const cursorDateStr = `${cursor.getFullYear()}-${pad2(cursor.getMonth() + 1)}-${pad2(cursor.getDate())}`;
+            if (sliceMin > 0 && cursorDateStr === targetDateStr) {
+              const hk = pad2(cursor.getHours());
+              const b = ensureBucket(hk, `${hk}h`);
+              b.byActivity[s.activityType] = (b.byActivity[s.activityType] ?? 0) + sliceMin;
+              b.byProject[projName] = (b.byProject[projName] ?? 0) + sliceMin;
+              b.totalMinutes += sliceMin;
+            }
+            cursor = nextHour;
+          }
+        }
+      } else if (filter.viewMode === 'day' && !Number.isNaN(startDt.getTime()) && !Number.isNaN(endDt.getTime()) && endDt > startDt) {
         const wallSpanMin = (endDt.getTime() - startDt.getTime()) / 60000;
         const scale = wallSpanMin > 0 ? s.durationMin / wallSpanMin : 1;
         let cursor = new Date(startDt.getTime());
@@ -976,6 +1073,7 @@ export class TrackerDatabase {
       elapsed_ms: number;
       is_paused: number;
       paused_at: string | null;
+      active_segments_json: string;
       summary_draft: string;
       tasks_json: string;
     }>('SELECT * FROM active_heartbeat WHERE id = 1');
@@ -996,17 +1094,19 @@ export class TrackerDatabase {
       elapsedMs: Number(row.elapsed_ms),
       isPaused: Boolean(row.is_paused),
       pausedAt: row.paused_at ?? null,
+      activeSegments: this.parseSegmentsJson(row.active_segments_json),
       summaryDraft: row.summary_draft ?? '',
       tasks,
     };
   }
 
   saveHeartbeat(hb: Omit<ActiveSessionHeartbeat, 'id'>): ActiveSessionHeartbeat {
+    const activeSegments = this.sanitizeSegments(hb.activeSegments);
     this.run(
       `INSERT INTO active_heartbeat (
         id, project_id, project_name, started_at, last_heartbeat_at,
-        elapsed_ms, is_paused, paused_at, summary_draft, tasks_json
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        elapsed_ms, is_paused, paused_at, active_segments_json, summary_draft, tasks_json
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         project_id = excluded.project_id,
         project_name = excluded.project_name,
@@ -1015,6 +1115,7 @@ export class TrackerDatabase {
         elapsed_ms = excluded.elapsed_ms,
         is_paused = excluded.is_paused,
         paused_at = excluded.paused_at,
+        active_segments_json = excluded.active_segments_json,
         summary_draft = excluded.summary_draft,
         tasks_json = excluded.tasks_json`,
       [
@@ -1025,6 +1126,7 @@ export class TrackerDatabase {
         Math.max(0, Math.round(hb.elapsedMs)),
         hb.isPaused ? 1 : 0,
         hb.pausedAt,
+        JSON.stringify(activeSegments),
         hb.summaryDraft ?? '',
         JSON.stringify(hb.tasks ?? []),
       ]

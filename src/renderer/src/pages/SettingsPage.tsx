@@ -14,7 +14,25 @@ import {
 } from 'lucide-react';
 import type { AiApiKeyStatus, LegacyMigrationResult } from '../../../shared/types';
 import { useAppStore } from '../stores/AppStoreContext';
-import { playTimerSound } from '../utils/sound';
+import { playTimerSound, stopSound } from '../utils/sound';
+
+const SOUND_DURATION_PRESETS = [
+  { label: '1x', sec: 0 },
+  { label: '15s', sec: 15 },
+  { label: '30s (Padrão)', sec: 30 },
+  { label: '1 min', sec: 60 },
+  { label: '5 min', sec: 300 },
+  { label: '10 min', sec: 600 },
+];
+
+function formatSoundDurationLabel(sec: number): string {
+  if (sec <= 0) return 'Tocar apenas 1 vez';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  if (m > 0 && s > 0) return `${m} min ${s}s`;
+  if (m > 0) return `${m} min`;
+  return `${s}s`;
+}
 
 export const SettingsPage: React.FC = () => {
   const { settings, updateSettings, refreshMetadata, bumpDataVersion, pushToast } = useAppStore();
@@ -247,20 +265,78 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
+        <div className="space-y-2 pt-1 border-t border-zinc-200 dark:border-zinc-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+              Duração máxima do alerta sonoro ao concluir timer
+            </label>
+            <span className="text-xs font-mono font-semibold text-purple-600 dark:text-purple-400">
+              {formatSoundDurationLabel(settings.soundDurationSec ?? 30)}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {SOUND_DURATION_PRESETS.map((opt) => {
+              const active = (settings.soundDurationSec ?? 30) === opt.sec;
+              return (
+                <button
+                  key={opt.sec}
+                  type="button"
+                  onClick={() => void updateSettings({ soundDurationSec: opt.sec })}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-purple-600 text-white border-purple-600'
+                      : 'border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1">
+              <input
+                type="number"
+                min={0}
+                max={3600}
+                value={settings.soundDurationSec ?? 30}
+                onChange={(e) =>
+                  void updateSettings({
+                    soundDurationSec: Math.max(0, Math.min(3600, Math.round(Number(e.target.value) || 0))),
+                  })
+                }
+                aria-label="Duração personalizada em segundos"
+                className="w-16 bg-transparent text-xs font-mono focus:outline-none"
+              />
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">seg</span>
+            </div>
+          </div>
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+            O som toca em repetição até atingir esse limite (ou até você responder ao pop-up). Use 0s para tocar uma única vez.
+          </p>
+        </div>
+
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => playTimerSound('alert', settings.soundVolume, false)}
+            onClick={() => playTimerSound('alert', settings.soundVolume, settings.soundDurationSec ?? 30)}
             className="px-3.5 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold cursor-pointer"
           >
             Testar som de Alerta
           </button>
           <button
             type="button"
-            onClick={() => playTimerSound('success', settings.soundVolume, false)}
+            onClick={() => playTimerSound('success', settings.soundVolume, settings.soundDurationSec ?? 30)}
             className="px-3.5 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold cursor-pointer"
           >
             Testar som de Sucesso
+          </button>
+          <button
+            type="button"
+            onClick={stopSound}
+            className="px-3.5 py-2 rounded-xl border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-semibold cursor-pointer"
+          >
+            Parar som
           </button>
         </div>
       </div>

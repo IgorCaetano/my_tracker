@@ -5,6 +5,7 @@ import type {
   CreateProjectInput,
   Label,
   Project,
+  SessionSegment,
   SessionTask,
   TimerPreset,
   UpdateProjectInput,
@@ -23,6 +24,8 @@ export interface WorkEngineState {
   projectName: string;
   startedAt: string | null;
   segmentStartEpochMs: number | null;
+  currentSegmentStartedAt: string | null;
+  completedSegments: SessionSegment[];
   accumulatedMs: number;
   tasks: SessionTask[];
   summaryDraft: string;
@@ -34,6 +37,8 @@ export interface RunningTimerState {
   status: 'idle' | 'running' | 'paused' | 'completed';
   startedAt: string | null;
   segmentStartEpochMs: number | null;
+  currentSegmentStartedAt: string | null;
+  completedSegments: SessionSegment[];
   accumulatedMs: number;
   targetDurationSec: number; // can differ during snooze
   isSnooze: boolean;
@@ -44,6 +49,7 @@ export interface TimerAlertPayload {
   nextPreset: TimerPreset | null;
   elapsedSec: number;
   startedAt: string | null;
+  activeSegments: SessionSegment[];
 }
 
 export interface ToastMessage {
@@ -91,6 +97,7 @@ interface AppStoreContextValue {
   // Work session engine
   work: WorkEngineState;
   workElapsedMs: number;
+  getWorkActiveSegments: () => SessionSegment[];
   isWorkBlockedByTimer: string | null;
   selectWorkProject: (projectId: number | null) => void;
   startWork: (projectId?: number | null) => void;
@@ -107,6 +114,7 @@ interface AppStoreContextValue {
     startedAt?: string;
     endedAt?: string;
     durationMin?: number;
+    activeSegments?: SessionSegment[];
     projectId?: number | null;
     recoveredFromCrash?: boolean;
   }) => Promise<WorkSession | null>;
@@ -157,6 +165,8 @@ const INITIAL_WORK: WorkEngineState = {
   projectName: '',
   startedAt: null,
   segmentStartEpochMs: null,
+  currentSegmentStartedAt: null,
+  completedSegments: [],
   accumulatedMs: 0,
   tasks: [],
   summaryDraft: '',
@@ -169,6 +179,7 @@ const INITIAL_SETTINGS: AppSettings = {
   defaultSnoozeMin: 5,
   soundEnabled: true,
   soundVolume: 0.8,
+  soundDurationSec: 30,
   legacyMigrated: true,
   aiModel: 'gemini-4-hydrogen',
   aiThinkingLevel: 'low',
@@ -274,6 +285,22 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const workElapsedMs = useMemo(() => computeWorkElapsedMs(work, nowMs), [work, nowMs, computeWorkElapsedMs]);
 
+  const buildSegmentsForWork = useCallback((w: WorkEngineState, refNow = Date.now()): SessionSegment[] => {
+    const segs = [...w.completedSegments];
+    if (w.status === 'running' && w.segmentStartEpochMs !== null && refNow > w.segmentStartEpochMs) {
+      const segStartIso = w.currentSegmentStartedAt ?? toLocalIsoString(new Date(w.segmentStartEpochMs));
+      segs.push({
+        startedAt: segStartIso,
+        endedAt: toLocalIsoString(new Date(refNow)),
+      });
+    }
+    return segs;
+  }, []);
+
+  const getWorkActiveSegments = useCallback((): SessionSegment[] => {
+    return buildSegmentsForWork(workRef.current, Date.now());
+  }, [buildSegmentsForWork]);
+
   // Persist heartbeat snapshot
   const persistHeartbeatNow = useCallback(async (w: WorkEngineState, refNow = Date.now()) => {
     if (w.status === 'idle' || !w.startedAt) return;
@@ -282,6 +309,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ? w.accumulatedMs + Math.max(0, refNow - w.segmentStartEpochMs)
         : w.accumulatedMs;
     const nowIso = toLocalIsoString(new Date(refNow));
+    const activeSegments = buildSegmentsForWork(w, refNow);
     await window.api.heartbeat.save({
       projectId: w.projectId,
       projectName: w.projectName || 'Sem Projeto',
@@ -290,11 +318,12 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       elapsedMs,
       isPaused: w.status === 'paused',
       pausedAt: w.status === 'paused' ? nowIso : null,
+      activeSegments,
       summaryDraft: w.summaryDraft,
       tasks: w.tasks,
     });
     setWork((prev) => (prev.status === 'idle' ? prev : { ...prev, lastHeartbeatAt: nowIso }));
-  }, []);
+  }, [buildSegmentsForWork]);
 
   // Periodic Heartbeat interval (every settings.heartbeatIntervalMin minutes)
   useEffect(() => {
@@ -370,6 +399,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return;
       }
       const now = Date.now();
+      const nowIso = toLocalIsoString(new Date(now));
       const targetProjId = explicitProjectId !== undefined ? explicitProjectId : workRef.current.projectId;
       const proj = projects.find((p) => p.id === targetProjId);
       if (!proj) {
@@ -381,10 +411,12 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         status: 'running',
         projectId: proj.id,
         projectName: proj.name,
-        startedAt: workRef.current.startedAt ?? toLocalIsoString(new Date(now)),
+        startedAt: workRef.current.startedAt ?? nowIso,
         segmentStartEpochMs: now,
-        lastHeartbeatAt: toLocalIsoString(new Date(now)),
+        currentSegmentStartedAt: workRef.current.currentSegmentStartedAt ?? nowIso,
+        lastHeartbeatAt: nowIso,
       };
+      workRef.current = next;
       setWork(next);
       void persistHeartbeatNow(next, now);
     },
@@ -397,11 +429,21 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return w.accumulatedMs;
     }
     const now = Date.now();
+    const nowIso = toLocalIsoString(new Date(now));
     const accumulatedMs = w.accumulatedMs + Math.max(0, now - w.segmentStartEpochMs);
+    const completedSegments = [...w.completedSegments];
+    if (now > w.segmentStartEpochMs) {
+      completedSegments.push({
+        startedAt: w.currentSegmentStartedAt ?? toLocalIsoString(new Date(w.segmentStartEpochMs)),
+        endedAt: nowIso,
+      });
+    }
     const next: WorkEngineState = {
       ...w,
       status: 'paused',
       segmentStartEpochMs: null,
+      currentSegmentStartedAt: null,
+      completedSegments,
       accumulatedMs,
     };
     workRef.current = next;
@@ -418,11 +460,14 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const w = workRef.current;
     if (w.status !== 'paused') return;
     const now = Date.now();
+    const nowIso = toLocalIsoString(new Date(now));
     const next: WorkEngineState = {
       ...w,
       status: 'running',
       segmentStartEpochMs: now,
+      currentSegmentStartedAt: nowIso,
     };
+    workRef.current = next;
     setWork(next);
     void persistHeartbeatNow(next, now);
   }, [isWorkBlockedByTimer, pushToast, persistHeartbeatNow]);
@@ -473,6 +518,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       startedAt?: string;
       endedAt?: string;
       durationMin?: number;
+      activeSegments?: SessionSegment[];
       projectId?: number | null;
       recoveredFromCrash?: boolean;
     }): Promise<WorkSession | null> => {
@@ -485,6 +531,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         opts.durationMin !== undefined
           ? Math.max(0, opts.durationMin)
           : Math.max(0, totalMs / 60000);
+      const activeSegments = opts.activeSegments ?? buildSegmentsForWork(w, now);
       const projectId = opts.projectId !== undefined ? opts.projectId : w.projectId;
       const proj = projects.find((p) => p.id === projectId);
 
@@ -495,23 +542,26 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         startedAt,
         endedAt,
         durationMin,
+        activeSegments,
         summary: opts.summary,
         tasks: opts.tasks,
         recoveredFromCrash: opts.recoveredFromCrash ?? false,
       });
 
       await window.api.heartbeat.clear();
+      workRef.current = INITIAL_WORK;
       setWork(INITIAL_WORK);
       await refreshMetadata();
       bumpDataVersion();
       pushToast('Carga de trabalho salva com sucesso!', 'success');
       return created;
     },
-    [computeWorkElapsedMs, projects, refreshMetadata, bumpDataVersion, pushToast]
+    [computeWorkElapsedMs, buildSegmentsForWork, projects, refreshMetadata, bumpDataVersion, pushToast]
   );
 
   const discardWorkSession = useCallback(async () => {
     await window.api.heartbeat.clear();
+    workRef.current = INITIAL_WORK;
     setWork(INITIAL_WORK);
     pushToast('Sessão atual descartada.', 'info');
   }, [pushToast]);
@@ -532,9 +582,17 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const hb = pendingRecovery;
       if (!hb) return;
       const now = Date.now();
+      const nowIso = toLocalIsoString(new Date(now));
       const lastHbEpoch = new Date(hb.lastHeartbeatAt.replace('T', ' ')).getTime();
       const offlineMs = !hb.isPaused && addOfflineTime && !Number.isNaN(lastHbEpoch) ? Math.max(0, now - lastHbEpoch) : 0;
       const totalElapsed = hb.elapsedMs + offlineMs;
+      const recoveredSegments = [...(hb.activeSegments ?? [])];
+      if (!hb.isPaused && addOfflineTime && offlineMs > 0 && recoveredSegments.length > 0) {
+        recoveredSegments[recoveredSegments.length - 1] = {
+          ...recoveredSegments[recoveredSegments.length - 1],
+          endedAt: nowIso,
+        };
+      }
 
       const next: WorkEngineState = {
         status: 'running',
@@ -542,11 +600,14 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         projectName: hb.projectName,
         startedAt: hb.startedAt,
         segmentStartEpochMs: now,
+        currentSegmentStartedAt: nowIso,
+        completedSegments: recoveredSegments,
         accumulatedMs: totalElapsed,
         tasks: hb.tasks ?? [],
         summaryDraft: hb.summaryDraft ?? '',
-        lastHeartbeatAt: toLocalIsoString(new Date(now)),
+        lastHeartbeatAt: nowIso,
       };
+      workRef.current = next;
       setWork(next);
       setPendingRecovery(null);
       setActivePage('work');
@@ -561,9 +622,17 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const hb = pendingRecovery;
       if (!hb) return;
       const now = Date.now();
+      const nowIso = toLocalIsoString(new Date(now));
       const lastHbEpoch = new Date(hb.lastHeartbeatAt.replace('T', ' ')).getTime();
       const offlineMs = !hb.isPaused && addOfflineTime && !Number.isNaN(lastHbEpoch) ? Math.max(0, now - lastHbEpoch) : 0;
       const totalElapsed = hb.elapsedMs + offlineMs;
+      const recoveredSegments = [...(hb.activeSegments ?? [])];
+      if (!hb.isPaused && addOfflineTime && offlineMs > 0 && recoveredSegments.length > 0) {
+        recoveredSegments[recoveredSegments.length - 1] = {
+          ...recoveredSegments[recoveredSegments.length - 1],
+          endedAt: nowIso,
+        };
+      }
 
       const next: WorkEngineState = {
         status: 'paused',
@@ -571,6 +640,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         projectName: hb.projectName,
         startedAt: hb.startedAt,
         segmentStartEpochMs: null,
+        currentSegmentStartedAt: null,
+        completedSegments: recoveredSegments,
         accumulatedMs: totalElapsed,
         tasks: hb.tasks ?? [],
         summaryDraft: hb.summaryDraft ?? '',
@@ -595,12 +666,23 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // Multi-Timer Engine
   // =========================================================
   const recordTimerSessionIfNeeded = useCallback(
-    async (preset: TimerPreset, elapsedMs: number, startedAt: string | null) => {
+    async (
+      preset: TimerPreset,
+      elapsedMs: number,
+      startedAt: string | null,
+      activeSegments?: SessionSegment[]
+    ) => {
       if (!preset.recordActivity) return;
       const seconds = elapsedMs / 1000;
       if (seconds < 5) return;
-      const nowIso = toLocalIsoString();
-      const startIso = startedAt ?? toLocalIsoString(new Date(Date.now() - elapsedMs));
+      const nowIso =
+        activeSegments && activeSegments.length > 0
+          ? activeSegments[activeSegments.length - 1].endedAt
+          : toLocalIsoString();
+      const startIso =
+        activeSegments && activeSegments.length > 0
+          ? activeSegments[0].startedAt
+          : startedAt ?? toLocalIsoString(new Date(Date.now() - elapsedMs));
       await window.api.sessions.create({
         activityType: preset.activityType || 'Movimento',
         projectId: null,
@@ -608,6 +690,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         startedAt: startIso,
         endedAt: nowIso,
         durationMin: seconds / 60,
+        activeSegments,
         summary: `Timer: ${preset.name}`,
         tasks: [],
       });
@@ -621,6 +704,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const preset = presetsRef.current.find((p) => p.id === presetId);
       if (!preset) return;
       const now = Date.now();
+      const nowIso = toLocalIsoString(new Date(now));
       if (preset.pauseWorkDuring && workRef.current.status === 'running') {
         pauseWork();
       }
@@ -633,6 +717,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               ...cur,
               status: 'running',
               segmentStartEpochMs: now,
+              currentSegmentStartedAt: nowIso,
             },
           };
         }
@@ -641,8 +726,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           [presetId]: {
             presetId,
             status: 'running',
-            startedAt: toLocalIsoString(new Date(now)),
+            startedAt: nowIso,
             segmentStartEpochMs: now,
+            currentSegmentStartedAt: nowIso,
+            completedSegments: [],
             accumulatedMs: 0,
             targetDurationSec: preset.durationSec,
             isSnooze: false,
@@ -655,9 +742,17 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const pauseTimer = useCallback((presetId: string) => {
     const now = Date.now();
+    const nowIso = toLocalIsoString(new Date(now));
     setRunningTimers((prev) => {
       const cur = prev[presetId];
       if (!cur || cur.status !== 'running' || cur.segmentStartEpochMs === null) return prev;
+      const completedSegments = [...cur.completedSegments];
+      if (now > cur.segmentStartEpochMs) {
+        completedSegments.push({
+          startedAt: cur.currentSegmentStartedAt ?? toLocalIsoString(new Date(cur.segmentStartEpochMs)),
+          endedAt: nowIso,
+        });
+      }
       return {
         ...prev,
         [presetId]: {
@@ -665,6 +760,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           status: 'paused',
           accumulatedMs: cur.accumulatedMs + Math.max(0, now - cur.segmentStartEpochMs),
           segmentStartEpochMs: null,
+          currentSegmentStartedAt: null,
+          completedSegments,
         },
       };
     });
@@ -685,13 +782,16 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!preset) return;
     const snoozeMin = minutes ?? preset.snoozeMinutes ?? settingsRef.current.defaultSnoozeMin;
     const now = Date.now();
+    const nowIso = toLocalIsoString(new Date(now));
     setRunningTimers((prev) => ({
       ...prev,
       [presetId]: {
         presetId,
         status: 'running',
-        startedAt: toLocalIsoString(new Date(now)),
+        startedAt: nowIso,
         segmentStartEpochMs: now,
+        currentSegmentStartedAt: nowIso,
+        completedSegments: [],
         accumulatedMs: 0,
         targetDurationSec: Math.max(1, snoozeMin) * 60,
         isSnooze: true,
@@ -705,11 +805,20 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const preset = presetsRef.current.find((p) => p.id === presetId);
       const cur = runningTimersRef.current[presetId];
       if (preset && cur) {
+        const now = Date.now();
+        const nowIso = toLocalIsoString(new Date(now));
         const elapsedMs =
           cur.status === 'running' && cur.segmentStartEpochMs !== null
-            ? cur.accumulatedMs + Math.max(0, Date.now() - cur.segmentStartEpochMs)
+            ? cur.accumulatedMs + Math.max(0, now - cur.segmentStartEpochMs)
             : cur.accumulatedMs;
-        await recordTimerSessionIfNeeded(preset, elapsedMs, cur.startedAt);
+        const segments = [...cur.completedSegments];
+        if (cur.status === 'running' && cur.segmentStartEpochMs !== null && now > cur.segmentStartEpochMs) {
+          segments.push({
+            startedAt: cur.currentSegmentStartedAt ?? toLocalIsoString(new Date(cur.segmentStartEpochMs)),
+            endedAt: nowIso,
+          });
+        }
+        await recordTimerSessionIfNeeded(preset, elapsedMs, cur.startedAt, segments);
       }
       resetTimer(presetId);
     },
@@ -720,6 +829,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     const id = setInterval(() => {
       const now = Date.now();
+      const nowIso = toLocalIsoString(new Date(now));
       setNowMs(now);
 
       const curTimers = runningTimersRef.current;
@@ -736,6 +846,15 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const nextPreset = preset.autoChainToId
             ? curPresets.find((p) => p.id === preset.autoChainToId) ?? null
             : null;
+          const completedSegments = [...rt.completedSegments];
+          const remainingBeforeSegMs = Math.max(0, rt.targetDurationSec * 1000 - rt.accumulatedMs);
+          const segEndMs = Math.min(now, rt.segmentStartEpochMs + remainingBeforeSegMs);
+          if (segEndMs > rt.segmentStartEpochMs) {
+            completedSegments.push({
+              startedAt: rt.currentSegmentStartedAt ?? toLocalIsoString(new Date(rt.segmentStartEpochMs)),
+              endedAt: toLocalIsoString(new Date(segEndMs)),
+            });
+          }
 
           // Mark completed immediately to prevent re-triggering
           setRunningTimers((prev) => ({
@@ -745,13 +864,16 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               status: 'completed',
               accumulatedMs: rt.targetDurationSec * 1000,
               segmentStartEpochMs: null,
+              currentSegmentStartedAt: null,
+              completedSegments,
             },
           }));
 
           // Notify + Sound
           if (cfg.soundEnabled) {
-            const shouldLoop = Boolean(nextPreset && !preset.autoStartNext);
-            playTimerSound(preset.sound, cfg.soundVolume, shouldLoop);
+            const waitModalShown = !(nextPreset && preset.autoStartNext);
+            const soundDurationSec = waitModalShown ? Math.max(0, cfg.soundDurationSec ?? 30) : 0;
+            playTimerSound(preset.sound, cfg.soundVolume, soundDurationSec);
           }
           void window.api.app.notify(
             `Timer "${preset.name}" finalizado!`,
@@ -761,7 +883,12 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           if (nextPreset && preset.autoStartNext) {
             // Auto-record & chain automatically
             void (async () => {
-              await recordTimerSessionIfNeeded(preset, rt.targetDurationSec * 1000, rt.startedAt);
+              await recordTimerSessionIfNeeded(
+                preset,
+                rt.targetDurationSec * 1000,
+                rt.startedAt,
+                completedSegments
+              );
               setRunningTimers((prev) => {
                 const copy = { ...prev };
                 delete copy[presetId];
@@ -777,6 +904,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               nextPreset,
               elapsedSec: rt.targetDurationSec,
               startedAt: rt.startedAt,
+              activeSegments: completedSegments,
             });
           }
         }
@@ -830,7 +958,12 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const alert = timerAlertRef.current;
     if (!alert) return;
     setTimerAlert(null);
-    await recordTimerSessionIfNeeded(alert.preset, alert.elapsedSec * 1000, alert.startedAt);
+    await recordTimerSessionIfNeeded(
+      alert.preset,
+      alert.elapsedSec * 1000,
+      alert.startedAt,
+      alert.activeSegments
+    );
     resetTimer(alert.preset.id);
     if (alert.nextPreset) {
       startTimer(alert.nextPreset.id);
@@ -853,7 +986,12 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const alert = timerAlertRef.current;
     if (!alert) return;
     setTimerAlert(null);
-    await recordTimerSessionIfNeeded(alert.preset, alert.elapsedSec * 1000, alert.startedAt);
+    await recordTimerSessionIfNeeded(
+      alert.preset,
+      alert.elapsedSec * 1000,
+      alert.startedAt,
+      alert.activeSegments
+    );
     resetTimer(alert.preset.id);
   }, [recordTimerSessionIfNeeded, resetTimer]);
 
@@ -1012,6 +1150,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     deletePreset,
     work,
     workElapsedMs,
+    getWorkActiveSegments,
     isWorkBlockedByTimer,
     selectWorkProject,
     startWork,

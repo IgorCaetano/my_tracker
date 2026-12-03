@@ -23,7 +23,7 @@ import {
   SquareCheck,
   Trash2,
 } from 'lucide-react';
-import type { AnalyticsSummary, HistoryFilter, WorkSession } from '../../../shared/types';
+import type { AnalyticsSummary, HistoryFilter, SessionSegment, WorkSession } from '../../../shared/types';
 import {
   formatClockMs,
   formatDateTimeBR,
@@ -47,6 +47,7 @@ export const WorkPage: React.FC = () => {
     deleteSession,
     work,
     workElapsedMs,
+    getWorkActiveSegments,
     isWorkBlockedByTimer,
     selectWorkProject,
     startWork,
@@ -72,6 +73,7 @@ export const WorkPage: React.FC = () => {
     startedAt: string;
     endedAt: string;
     durationMin: number;
+    activeSegments: SessionSegment[];
   } | null>(null);
   const [editingSession, setEditingSession] = useState<WorkSession | null>(null);
 
@@ -79,13 +81,15 @@ export const WorkPage: React.FC = () => {
     const exactMs = work.status === 'running' ? pauseWork() : workElapsedMs;
     const nowIso = toLocalIsoString();
     const startIso = work.startedAt ?? toLocalIsoString(new Date(Date.now() - exactMs));
+    const activeSegments = getWorkActiveSegments();
     setFinishSnapshot({
       startedAt: startIso,
       endedAt: nowIso,
       durationMin: Math.max(0, exactMs / 60000),
+      activeSegments,
     });
     setFinishModalOpen(true);
-  }, [work.status, work.startedAt, workElapsedMs, pauseWork]);
+  }, [work.status, work.startedAt, workElapsedMs, pauseWork, getWorkActiveSegments]);
 
   // Quick New Project inline modal
   const [quickProjectOpen, setQuickProjectOpen] = useState(false);
@@ -652,6 +656,7 @@ export const WorkPage: React.FC = () => {
           initialStartedAt={finishSnapshot.startedAt}
           initialEndedAt={finishSnapshot.endedAt}
           initialDurationMin={finishSnapshot.durationMin}
+          initialActiveSegments={finishSnapshot.activeSegments}
           initialSummary={work.summaryDraft}
           initialTasks={work.tasks}
           onClose={() => setFinishModalOpen(false)}
@@ -661,6 +666,7 @@ export const WorkPage: React.FC = () => {
               startedAt: payload.startedAt,
               endedAt: payload.endedAt,
               durationMin: payload.durationMin,
+              activeSegments: payload.activeSegments,
               summary: payload.summary,
               tasks: payload.tasks,
             });
@@ -683,6 +689,7 @@ export const WorkPage: React.FC = () => {
               startedAt: payload.startedAt,
               endedAt: payload.endedAt,
               durationMin: payload.durationMin,
+              activeSegments: payload.activeSegments,
               summary: payload.summary,
               tasks: payload.tasks,
             });

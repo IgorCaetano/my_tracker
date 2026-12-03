@@ -27,6 +27,11 @@ export interface SessionTask {
   createdAt: string;
 }
 
+export interface SessionSegment {
+  startedAt: string; // Local ISO YYYY-MM-DDTHH:mm:ss.SSS
+  endedAt: string;   // Local ISO YYYY-MM-DDTHH:mm:ss.SSS
+}
+
 export interface WorkSession {
   id: number;
   activityType: ActivityType;
@@ -37,6 +42,7 @@ export interface WorkSession {
   startedAt: string; // Local ISO YYYY-MM-DDTHH:mm:ss.SSS
   endedAt: string;   // Local ISO YYYY-MM-DDTHH:mm:ss.SSS
   durationMin: number;
+  activeSegments?: SessionSegment[];
   summary: string;
   tasks: SessionTask[];
   recoveredFromCrash: boolean;
@@ -53,6 +59,7 @@ export interface ActiveSessionHeartbeat {
   elapsedMs: number;
   isPaused: boolean;
   pausedAt: string | null;
+  activeSegments?: SessionSegment[];
   summaryDraft: string;
   tasks: SessionTask[];
 }
@@ -125,6 +132,7 @@ export interface AppSettings {
   defaultSnoozeMin: number;
   soundEnabled: boolean;
   soundVolume: number;
+  soundDurationSec: number;
   legacyMigrated: boolean;
   aiModel: AiModelId;
   aiThinkingLevel: AiThinkingLevel;
@@ -211,6 +219,7 @@ export interface CreateSessionInput {
   startedAt: string;
   endedAt: string;
   durationMin?: number;
+  activeSegments?: SessionSegment[];
   summary: string;
   tasks?: SessionTask[];
   recoveredFromCrash?: boolean;
@@ -224,6 +233,7 @@ export interface UpdateSessionInput {
   startedAt?: string;
   endedAt?: string;
   durationMin?: number;
+  activeSegments?: SessionSegment[];
   summary?: string;
   tasks?: SessionTask[];
 }
